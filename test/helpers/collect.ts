@@ -41,4 +41,6 @@ export function trackedSource(input: string, chunkSize: number) {
   return { stream, stats };
 }
 
-export const tick = (ms = 50) => new Promise((resolve) => { setTimeout(resolve, ms); });
+export const tick = (ms = 50) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});

@@ -1,16 +1,14 @@
-import { Headers, HeadersInit } from 'miniflare';
+// Uses the global Headers, so these checks run the same on Node and in workerd.
 import { expect } from 'vitest';
 import { decodeAttributes } from '../../src/lib/attributes';
 
 function areHeadersEqual(headerOrInitA: Headers | HeadersInit, headerOrInitB: Headers | HeadersInit): boolean | undefined {
   try {
-    // eslint-disable-next-line no-nested-ternary
     const headerA = headerOrInitA instanceof Headers
       ? headerOrInitA
       : typeof headerOrInitA === 'object'
         ? new Headers(headerOrInitA)
         : undefined;
-    // eslint-disable-next-line no-nested-ternary
     const headerB = headerOrInitB instanceof Headers
       ? headerOrInitB
       : typeof headerOrInitB === 'object'
@@ -47,7 +45,7 @@ function areHeadersEqual(headerOrInitA: Headers | HeadersInit, headerOrInitB: He
       }
     }
     return true;
-  } catch (e) {
+  } catch {
     return undefined;
   }
 }

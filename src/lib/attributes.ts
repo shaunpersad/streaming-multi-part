@@ -54,7 +54,7 @@ function decodeExtendedValue(raw: string): string | undefined {
     if (charset.toLowerCase() === 'utf-8') {
       return decodeURIComponent(encoded);
     }
-    return encoded.replace(/%([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    return encoded.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   } catch {
     return undefined;
   }
@@ -77,7 +77,7 @@ function escapeFormData(value: string): string {
 
 function caseInsensitive(attrs: ContentDispositionAttributes): ContentDispositionAttributes {
   return new Proxy(attrs, {
-    get(target, key): any {
+    get(target, key): string | undefined {
       return typeof key === 'string' ? target[key.toLowerCase()] : undefined;
     },
     ownKeys(target): ArrayLike<string | symbol> {

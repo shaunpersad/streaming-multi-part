@@ -65,4 +65,14 @@ describe('decoder', () => {
   it('rejects a string without a boundary option', () => {
     expect(() => decoder('--B--', {} as { boundary: string })).toThrow(/No boundary/);
   });
+
+  it('accepts a readable stream that is not an instance of the global class', async () => {
+    const native = stringToStream('--B\r\nContent-Disposition: form-data; name="a"\r\n\r\nv\r\n--B--');
+    const foreign = { getReader: () => native.getReader(), pipeThrough: native.pipeThrough.bind(native) } as unknown as ReadableStream<Uint8Array>;
+    const parts = [];
+    for await (const part of decoder(foreign, { boundary: 'B' }).stream) {
+      parts.push([part.name, await streamToString(part.body)]);
+    }
+    expect(parts).toEqual([['a', 'v']]);
+  });
 });

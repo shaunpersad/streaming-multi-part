@@ -4,6 +4,11 @@ import { byteStringToText, textToByteString } from './bytes.js';
 
 export type { ContentDispositionAttributes };
 
+/**
+ * Anything the Headers constructor accepts. Derived from the constructor, since Node's types have no global `HeadersInit`.
+ */
+export type HeadersLike = ConstructorParameters<typeof Headers>[0];
+
 export type ReadablePart = {
   name: string,
   body: ReadableStream<Uint8Array>,
@@ -15,7 +20,7 @@ export type WritablePart = {
   name: ReadablePart['name'],
   body: ReadablePart['body'] | string,
   attrs?: ReadablePart['attrs'],
-  headers?: ReadablePart['headers'] | HeadersInit,
+  headers?: ReadablePart['headers'] | HeadersLike,
 };
 
 export function toReadablePart(part: WritablePart): ReadablePart {

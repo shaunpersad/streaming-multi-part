@@ -8,7 +8,7 @@ export function toUint8Array(input: ArrayBufferView | ArrayBuffer): Uint8Array {
   if (ArrayBuffer.isView(input)) {
     return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   }
-  if (input instanceof ArrayBuffer) {
+  if (Object.prototype.toString.call(input) === '[object ArrayBuffer]') {
     return new Uint8Array(input);
   }
   throw new TypeError('Expected an ArrayBuffer or ArrayBufferView chunk.');

@@ -86,6 +86,13 @@ type WritablePart = {
 `headers` holds the raw header bytes as a byte string, because the `Headers` API only accepts characters up to code 255.
 Use `attrs` to read names and filenames.
 
+> [!NOTE]
+> **Cloudflare Workers:** workerd's `Headers` re-encodes characters above code 127 as UTF-8, and logs a warning when it does.
+> So a header with a non-ASCII value, such as a `Content-Disposition` with `filename="café.txt"`, holds different bytes there than in Node or a browser.
+> Passing those headers back to this library's encoder is safe, because it reads names and filenames from `attrs`.
+> Do not copy `part.headers` as-is into a `fetch()` or `Response` on Workers, because the receiver gets the value encoded twice.
+> Copy only the headers you need, or rebuild `Content-Disposition` from `attrs`.
+
 Names and filenames follow the HTML form encoding: the encoder writes `"` as `%22`, a carriage return as `%0D`, and a line feed as `%0A`, and the decoder reverses this.
 The decoder also accepts backslash escapes and RFC 8187 extended parameters such as `filename*=UTF-8''...`.
 
@@ -197,3 +204,13 @@ export default {
   },
 };
 ```
+
+## Releasing
+
+Publishing a GitHub release publishes the package to npm. The release workflow lints, tests, builds, and checks the package first.
+
+1. Update `version` in `package.json`, for example with `npm version patch`, and push the commit.
+2. Create a GitHub release whose tag is that version with a `v` prefix, such as `v1.0.1`.
+3. Mark the release as a prerelease to publish under the `next` tag instead of `latest`.
+
+The workflow uses npm trusted publishing, so it needs no stored token. To set it up, open the package settings on npmjs.com and add a trusted publisher with this repository, the workflow file `release.yml`, and the environment `npm`.

@@ -167,10 +167,18 @@ export default class MultipartDecoder {
 
   /**
    * Errors the parts stream and the open body, so every reader sees the failure.
+   *
+   * The open body errors first, and the parts stream errors one task later.
+   * workerd leaves a rejection unhandled when a pipe's source errors while the sink is still writing.
+   * The delay lets a sink that reads the body fail first, so the pipe stops cleanly.
    */
   protected fail(reason: unknown) {
-    this.body?.error(reason);
-    this.parts.error(reason);
+    if (!this.body?.isOpen) {
+      this.parts.error(reason);
+      return;
+    }
+    this.body.error(reason);
+    setTimeout(() => this.parts.error(reason), 0);
   }
 
   /**

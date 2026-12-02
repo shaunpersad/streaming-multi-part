@@ -44,7 +44,6 @@ describe('filterStream', () => {
       .pipeThrough(filterStream((part) => part.name === 'image'));
     const findImageBody = async () => {
       // Returning on the first part is the pattern under test.
-      // eslint-disable-next-line no-unreachable-loop
       for await (const part of parts) {
         return part.body;
       }

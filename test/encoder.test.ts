@@ -13,7 +13,9 @@ async function encodeParts(parts: WritablePart[], customBoundary = 'X') {
   const { stream } = encoder(customBoundary);
   const writer = stream.writable.getWriter();
   // The output stream reports any failure, so the writer's own promises are not awaited.
-  parts.forEach((part) => writer.write(part).catch(() => {}));
+  parts.forEach((part) => {
+    writer.write(part).catch(() => {});
+  });
   writer.close().catch(() => {});
   return streamToString(stream.readable);
 }
@@ -155,8 +157,8 @@ describe('encoder', () => {
     it.each(Array.from({ length: 10 }, (_, run) => run))('round-trips a random boundary through a Request, run %i', async () => {
       const { stream, contentType } = encoder();
       const writer = stream.writable.getWriter();
-      writer.write({ name: 'n', body: 'v' });
-      writer.close();
+      writer.write({ name: 'n', body: 'v' }).catch(() => {});
+      writer.close().catch(() => {});
       const request = new Request('http://localhost', {
         method: 'POST',
         body: await streamToString(stream.readable),

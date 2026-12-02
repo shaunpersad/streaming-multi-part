@@ -1,0 +1,46 @@
+name: Release
+
+# Publishing a GitHub release publishes the package to npm.
+# The release tag must match the version in package.json, such as v1.0.0 for 1.0.0.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  # Lets npm trusted publishing exchange a GitHub OIDC token, and signs the provenance statement.
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - name: Check that the tag matches package.json
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="v$(node -p 'require("./package.json").version')"
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "Release tag $TAG does not match package.json version $VERSION."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run lint
+      - run: npx vitest run
+      - run: npm run build
+      - run: npx -y @arethetypeswrong/cli --pack --profile esm-only
+      - run: npx -y publint
+      # A prerelease on GitHub publishes under the "next" tag, so "latest" stays on the last stable version.
+      - name: Publish
+        env:
+          DIST_TAG: ${{ github.event.release.prerelease && 'next' || 'latest' }}
+        run: npm publish --provenance --access public --tag "$DIST_TAG" --ignore-scripts

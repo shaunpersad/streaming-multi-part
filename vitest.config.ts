@@ -1,15 +1,29 @@
-// eslint-disable-next-line import/no-extraneous-dependencies
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
+const shared = {
+  include: ['test/**/*.test.ts'],
+  setupFiles: ['./test/setup/areHeadersEqual.ts'],
+};
+
+// The same tests run twice: on Node's web streams, and inside workerd.
 export default defineConfig({
   test: {
-    setupFiles: ['./test/setup/areHeadersEqual.ts'],
-    environment: 'miniflare',
-    environmentOptions: {
-      compatibilityFlags: [
-        'transformstream_enable_standard_constructor',
-        'streams_enable_constructors',
-      ],
-    },
+    projects: [
+      {
+        test: { ...shared, name: 'node', environment: 'node' },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            miniflare: {
+              compatibilityDate: '2026-08-01',
+              compatibilityFlags: ['nodejs_compat'],
+            },
+          }),
+        ],
+        test: { ...shared, name: 'workerd' },
+      },
+    ],
   },
 });
