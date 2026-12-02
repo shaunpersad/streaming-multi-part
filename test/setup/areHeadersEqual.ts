@@ -1,6 +1,6 @@
 import { Headers, HeadersInit } from 'miniflare';
 import { expect } from 'vitest';
-import { decodeAttributes } from '../../src/lib/parts';
+import { decodeAttributes } from '../../src/lib/attributes';
 
 function areHeadersEqual(headerOrInitA: Headers | HeadersInit, headerOrInitB: Headers | HeadersInit): boolean | undefined {
   try {

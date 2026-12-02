@@ -52,4 +52,17 @@ describe('decoder', () => {
       expect(boundary).toEqual(decoded.boundary);
     });
   });
+
+  it('rejects a request that is not multipart', () => {
+    const input = new Request('http://localhost:8080', {
+      method: 'POST',
+      body: 'a=b',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    });
+    expect(() => decoder(input)).toThrow(/not multipart/);
+  });
+
+  it('rejects a string without a boundary option', () => {
+    expect(() => decoder('--B--', {} as { boundary: string })).toThrow(/No boundary/);
+  });
 });

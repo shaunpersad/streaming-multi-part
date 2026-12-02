@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { decoder, mapperStream, streamToString } from '../src';
+import {
+  decodeStream, decoder, mapperStream, streamToString, stringToStream,
+} from '../src';
 import formDataExample from './fixtures/formDataExample';
+import { buildMultipart, collectParts } from './helpers/collect';
 
 describe('mapperStream', () => {
-  it('removes parts from the stream', async () => {
+  it('changes parts in the stream', async () => {
     const { formData, author, content, contentType } = formDataExample();
     const input = new Request('http://localhost:8080', {
       method: 'POST',
@@ -36,5 +39,13 @@ describe('mapperStream', () => {
       }
     }
     expect.assertions(6);
+  });
+
+  it('discards an original body that the mapper replaced without reading', async () => {
+    const raw = buildMultipart('B', [{ name: 'a', body: 'x'.repeat(50_000) }, { name: 'b', body: 'kept' }]);
+    const stream = stringToStream(raw, 1000)
+      .pipeThrough(decodeStream('B'))
+      .pipeThrough(mapperStream((part) => (part.name === 'a' ? { name: 'a', body: 'replaced' } : part)));
+    expect(await collectParts(stream)).toEqual([{ name: 'a', body: 'replaced' }, { name: 'b', body: 'kept' }]);
   });
 });

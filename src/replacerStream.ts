@@ -1,5 +1,5 @@
-import { addTransforms } from './lib/streams';
-import searcherStream, { SearcherStreamChunk } from './searcherStream';
+import Searcher, { SearchResult } from './lib/Searcher.js';
+import { toUint8Array } from './lib/bytes.js';
 
 /**
  * Searches a stream of bytes for a given search value, and replaces it with a given replace value.
@@ -7,17 +7,17 @@ import searcherStream, { SearcherStreamChunk } from './searcherStream';
  * Can search and replace strings or bytes.
  */
 export default function replacerStream(searchValue: ArrayBufferView | string, replaceValue: ArrayBufferView | string) {
-  // eslint-disable-next-line no-nested-ternary
   const replace = typeof replaceValue === 'string'
     ? new TextEncoder().encode(replaceValue)
-    : replaceValue instanceof Uint8Array
-      ? replaceValue
-      : new Uint8Array(replaceValue.buffer, replaceValue.byteOffset, replaceValue.byteLength);
-  const searcher = searcherStream(searchValue);
-  const replacer = new TransformStream<SearcherStreamChunk, Uint8Array>({
-    transform(chunk, controller) {
-      return chunk.found ? controller.enqueue(replace) : controller.enqueue(chunk.data);
+    : toUint8Array(replaceValue).slice();
+  const searcher = new Searcher(searchValue);
+  const toOutput = ({ found, data }: SearchResult) => (found ? replace.slice() : data);
+  return new TransformStream<ArrayBufferView, Uint8Array>({
+    transform(view, controller) {
+      searcher.push(toUint8Array(view)).forEach((result) => controller.enqueue(toOutput(result)));
+    },
+    flush(controller) {
+      searcher.end().forEach((result) => controller.enqueue(toOutput(result)));
     },
   });
-  return addTransforms(searcher, replacer);
 }
