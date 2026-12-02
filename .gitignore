@@ -130,3 +130,6 @@ dist
 .pnp.*
 
 dist
+
+# JetBrains IDE settings
+.idea/

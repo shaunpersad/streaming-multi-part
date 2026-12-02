@@ -1,11 +1,16 @@
+import { toUint8Array } from './lib/bytes.js';
+
 /**
- * Converts a stream of bytes to a string.
+ * Converts a stream of UTF-8 bytes to a string.
+ *
+ * Reads with a reader instead of `for await`, since some browsers can't iterate a ReadableStream.
  */
 export default async function streamToString(stream: ReadableStream<ArrayBufferView>) {
-  const readable = stream.pipeThrough(new TextDecoderStream());
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
   let str = '';
-  for await (const chunk of readable) {
-    str += chunk;
+  for (let result = await reader.read(); !result.done; result = await reader.read()) {
+    str += decoder.decode(toUint8Array(result.value), { stream: true });
   }
-  return str;
+  return str + decoder.decode();
 }

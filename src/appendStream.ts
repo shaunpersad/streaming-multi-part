@@ -1,4 +1,4 @@
-import { ReadablePart, WritablePart, toReadablePart } from './lib/parts';
+import { ReadablePart, WritablePart, toReadablePart } from './lib/parts.js';
 
 export type ToAppend = WritablePart[] | WritablePart | null | undefined;
 

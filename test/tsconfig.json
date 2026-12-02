@@ -1,19 +1,13 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
-    "target": "es2021"                                   /* Set the JavaScript language version for emitted JavaScript and include compatible library declarations. */,
-    "lib": [
-      "es2021"
-    ]                                                    /* Specify a set of bundled library declaration files that describe the target runtime environment. */,
-    "jsx": "react"                                       /* Specify what JSX code is generated. */,
-    "module": "es2022"                                   /* Specify what module code is generated. */,
-    "rootDir": "../",                                    /* Specify the root folder within your source files. */
-    "moduleResolution": "node"                           /* Specify how TypeScript looks up a file from a given module specifier. */,
-    "types": [
-      "@cloudflare/workers-types"
-    ] /* Specify type package names to be included without being referenced in a source file. */,
-    "noEmit": true 									 /* Disable emitting files from a compilation. */
+    // vitest resolves imports itself, so tests may import directories such as '../src'.
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    // Tests iterate streams with for await. The library code must not, since some browsers can't.
+    "lib": ["es2021", "dom", "dom.iterable", "dom.asynciterable"],
+    "rootDir": "..",
+    "noEmit": true
   },
-  "include": ["../src", "./"],
-  "exclude": ["../node_modules", "dist"]
+  "include": ["../src", "./", "../vitest.config.ts", "../eslint.config.js"]
 }

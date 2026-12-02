@@ -1,130 +1,185 @@
 # streaming-multi-part
-Codec for working with multipart form data as streams. Targeted for use in Cloudflare Workers.
+Codec for working with multipart form data as streams. Targeted for use in Cloudflare Workers, and works in any runtime with web streams.
 
 ## Motivation
 The web [FormData API](https://developer.mozilla.org/en-US/docs/Web/API/FormData) is handy, but loads all its data in memory.
 
-This is particularly inefficient considering that form data is often used with large data like images and other files.
-Compounding this inefficiency is that many times these large items are processed and uploaded elsewhere.
+This is inefficient, since form data often carries large items like images and other files.
+Often these large items are only processed and uploaded elsewhere.
 
-Having a stream interface makes these types of scenarios faster and more memory-friendly.
+A stream interface makes these scenarios faster and more memory-friendly.
+
+## How it works
+Decoding produces a stream of parts (`ReadablePart`).
+Each part's body is its own stream of that part's bytes (`Uint8Array` views of the original data, without copies).
+Parts also carry their name, attributes such as the filename, and headers.
+
+Encoding takes a stream of parts (`WritablePart`) and produces multipart bytes.
+
+All the streams apply backpressure. The decoder reads input only as fast as you read part bodies, and the encoder reads part bodies only as fast as you read its output.
+
+### The one rule: read or cancel each body
+A part's body is a window into the input stream, so the decoder can't reach the next part until the current body is done.
+For each part, do one of these before you ask for the next part:
+
+- Read the body to the end.
+- Cancel the body with `part.body.cancel()`. The decoder discards the rest of it and moves on.
+
+If you collect parts first and read their bodies later, the stream waits forever for you to read the first body.
+`filterStream` cancels the bodies of the parts it removes, and `mapperStream` cancels a body that your mapper replaced without reading.
+
+### Errors and cancellation
+- Any failure (malformed input, a size limit, an error from the source) errors the parts stream and the body being read. No reader is left waiting.
+- If the input ends before the closing delimiter, the body being read errors. A truncated upload never looks complete.
+- If you stop reading the parts stream (for example, you `break` out of a `for await` loop), the decoder still finishes the body you hold, then cancels the source.
 
 ## API
-The codec is separated into several modular functions that return a stream, which can then be piped into each other as needed.
 
-The two main operations of any codec are decoding and encoding.
+### Decoding
+- `decoder(input, options?): { boundary: string, stream: ReadableStream<ReadablePart> }`
+  - `input` is a `Request`, a `string`, or a `ReadableStream` of bytes.
+  - For a `Request`, the boundary comes from its `Content-Type` header. For the other inputs, pass `options.boundary`.
+- `decodeStream(boundary, options?): { readable: ReadableStream<ReadablePart>, writable: WritableStream<ArrayBufferView> }`
+  - The same decoder as a stream pair, for `pipeThrough()`.
 
-Typically, you will decode an incoming request using `decodeRequest` which will produce a readable stream of parts (`ReadablePart`).
-Each part's body is also a readable sub-stream of their portion of the parent stream's data (`UInt8Array` - a zero-copy view of the original data).
-Parts also contain necessary metadata like its name, filename, etc.
+Both take these limits. Each one causes an error when exceeded.
 
-You can also produce your own multipart form data using `encodeMultipart` which will produce a transform stream that you can write parts (`WritablePart`) to.
+| Option | Default | Limits |
+|---|---|---|
+| `maxPartHeaderSize` | 16 KiB | The header block of one part, in bytes |
+| `maxPartBodySize` | 100 MiB | The body of one part, in bytes |
+| `maxTotalSize` | 1 GiB | The whole input, in bytes |
+| `maxNumParts` | no limit | The number of parts |
 
-The following functions are available:
+### Encoding
+- `encoder(boundary?): { contentType: string, boundary: string, stream: { readable: ReadableStream<Uint8Array>, writable: WritableStream<WritablePart> } }`
+  - Write parts to `stream.writable` and read bytes from `stream.readable`.
+  - `contentType` is a ready-made `Content-Type` header value that includes the boundary.
+  - The boundary defaults to 48 random hexadecimal characters. A custom boundary must follow RFC 2046.
 
-- `decodeRequest(request: Request): { stream: ReadableStream<ReadablePart> }`
-  - Decode a request body into a stream of parts.
-- `decodeMultipart(boundary: string): { stream: TransformStream<ArrayBufferView, ReadablePart> }`
-  - If you don't have a request, you can "manually" pipe in your raw multipart data to the writable side of this stream.
-- `filterMultipart(filter: (part: ReadablePart) => boolean | Promise<boolean>): { stream: TransformStream<ReadablePart, ReadablePart> }`
-  - Every part's sub-stream must eventually be consumed in order for the parent stream to make progress, so use this to filter out irrelevant parts. Return `true` to keep the part in the stream.
-- `changeMultipart(change: (part: ReadablePart) => WritablePart | Promise<WritablePart>): { stream: TransformStream<ReadablePart, ReadablePart> }`
-  - Modify the given part in some way. Typically used to pipe the sub-stream into another stream.
-- `appendMultipart(append: (written: string[]) => WritablePart[] | Promise<WritablePart[]>): { stream: TransformStream<ReadablePart, ReadablePart> }`
-  - Can be used to append new parts to the stream. The `append` function receives the names of all the parts already written.
-- `encodeMultipart(customBoundary?: string): { stream: TransformStream<WritablePart, Uint8Array>, contentType: string, boundary: string }`
-  - Encode the given parts into a data stream. Also produces a `content-type` header that already includes the boundary used.
+### Working with parts
+- `filterStream(filter: (part) => boolean | Promise<boolean>): TransformStream<ReadablePart, ReadablePart>`
+  - Keeps the parts for which `filter` returns `true`, and cancels the bodies of the rest.
+- `mapperStream(mapper: (part) => WritablePart | Promise<WritablePart>): TransformStream<ReadablePart, ReadablePart>`
+  - Replaces each part with the one `mapper` returns.
+- `appendStream(appender: (written: string[]) => WritablePart | WritablePart[] | null | undefined | Promise<...>): TransformStream<ReadablePart, ReadablePart>`
+  - Adds parts at the end. `appender` receives the names of the parts that came before.
 
-There are also a few helper functions:
+### Parts
+```typescript
+type ReadablePart = {
+  name: string,
+  body: ReadableStream<Uint8Array>,
+  attrs: Partial<Record<string, string>>, // Content-Disposition parameters, such as `filename`. Keys are case-insensitive.
+  headers: Headers,
+};
+
+type WritablePart = {
+  name: string,
+  body: ReadableStream<Uint8Array> | string,
+  attrs?: Partial<Record<string, string>>,
+  headers?: Headers | HeadersInit,
+};
+```
+
+`attrs` holds decoded text, so a UTF-8 filename such as `café.txt` reads as written.
+`headers` holds the raw header bytes as a byte string, because the `Headers` API only accepts characters up to code 255.
+Use `attrs` to read names and filenames.
+
+> [!NOTE]
+> **Cloudflare Workers:** workerd's `Headers` re-encodes characters above code 127 as UTF-8, and logs a warning when it does.
+> So a header with a non-ASCII value, such as a `Content-Disposition` with `filename="café.txt"`, holds different bytes there than in Node or a browser.
+> Passing those headers back to this library's encoder is safe, because it reads names and filenames from `attrs`.
+> Do not copy `part.headers` as-is into a `fetch()` or `Response` on Workers, because the receiver gets the value encoded twice.
+> Copy only the headers you need, or rebuild `Content-Disposition` from `attrs`.
+
+Names and filenames follow the HTML form encoding: the encoder writes `"` as `%22`, a carriage return as `%0D`, and a line feed as `%0A`, and the decoder reverses this.
+The decoder also accepts backslash escapes and RFC 8187 extended parameters such as `filename*=UTF-8''...`.
+
+### Helpers
 - `streamToString(stream: ReadableStream<ArrayBufferView>): Promise<string>`
-  - Converts a stream to a string
+  - Reads a stream of UTF-8 bytes into a string.
+- `stringToStream(str: string, chunkSize?: number): ReadableStream<Uint8Array>`
+  - Converts a string to a stream of UTF-8 bytes, `chunkSize` bytes at a time.
+- `searcherStream(searchValue: string | ArrayBufferView): TransformStream<ArrayBufferView, { data: Uint8Array, found: boolean }>`
+  - Splits a byte stream into data and matches of `searchValue`.
+- `replacerStream(searchValue, replaceValue): TransformStream<ArrayBufferView, Uint8Array>`
+  - Replaces each match of `searchValue` with `replaceValue`.
 
 ## Examples
 
-Convert a request body into a stream of parts, where each part contains a sub-stream of their portion of the parent stream's data.
+Read every part of a request:
 ```javascript
-import { decodeRequest, streamToString } from 'streaming-multi-part';
+import { decoder, streamToString } from 'streaming-multi-part';
 
 export default {
   async fetch(request) {
-    const decode = decodeRequest(request);
-    for await (const part of decode.stream) { // we've decoded the request body into a stream of parts
-      console.log(`${part.name} body:`);
-      for await (const chunk of part.body) { // each part's body is also a sub-stream of their portion of the parent stream's data
-        console.log(new TextDecoder().decode(part.body));
-      }
-      // you could've similarly accomplished the above like this:
-      // console.log(await streamToString(part.body));
+    for await (const part of decoder(request).stream) {
+      console.log(`${part.name}: ${await streamToString(part.body)}`);
     }
     return new Response();
-  }
-}
+  },
+};
 ```
 
-The sub-stream for each part must be consumed in order for the parent stream to make progress, so you should filter out any parts you don't need:
+Stream one file from an incoming request to another service:
 ```javascript
-import { decodeRequest, filterMultipart } from 'streaming-multi-part';
+import { decoder, filterStream } from 'streaming-multi-part';
 
 export default {
   async fetch(request) {
-    const decode = decodeRequest(request);
-    const filter = filterMultipart((part) => part.name === 'image'); // return true for the parts you're interested in
-    for await (const part of decode.stream.pipeThrough(filter.stream)) { // send the parts through the filter
-      // this will only fire for the image part, thanks to our filter
-      const fileName = part.attrs.filename;
-      const response = await fetch(`https://example.com/images/${fileName}`, {
-        method: 'post',
-        body: part.body, // stream the body directly from the incoming request to the outgoing sub-request
-        headers: {
-          'content-type': part.contentType,
-        },
+    const parts = decoder(request).stream.pipeThrough(filterStream((part) => part.name === 'image'));
+    for await (const part of parts) {
+      return fetch(`https://example.com/images/${encodeURIComponent(part.attrs.filename)}`, {
+        method: 'POST',
+        body: part.body, // the body streams straight from the request to the sub-request
+        headers: { 'content-type': part.headers.get('content-type') ?? 'application/octet-stream' },
       });
-      return response;
     }
-    return new Response();
-  }
-}
+    return new Response('No image found.', { status: 400 });
+  },
+};
 ```
+Returning from inside the loop stops the parts stream. The decoder still delivers the whole image body to the sub-request.
 
-You can also create your own multipart bodies:
+Create a multipart body:
 ```javascript
-import { encodeMultipart } from 'streaming-multi-part';
+import { encoder } from 'streaming-multi-part';
 
 export default {
-  async fetch(request) {
-    const encode = encodeMultipart();
-    const writer = encode.stream.writable.getWriter();
-    const response = await fetch('https://example.com/images/cat.jpg');
-    await writer.ready;
-    writer.write({ 
-      name: 'image', 
-      body: response.body, // stream the body directly from the sub-request
+  async fetch() {
+    const { contentType, stream } = encoder();
+    const image = await fetch('https://example.com/images/cat.jpg');
+    const writer = stream.writable.getWriter();
+    writer.write({
+      name: 'image',
+      body: image.body, // stream the body straight from the sub-request
       attrs: { filename: 'cat.jpg' },
-      contentType: 'image/jpeg',
+      headers: { 'content-type': 'image/jpeg' },
     });
-    writer.write({ 
-      name: 'caption', 
-      body: 'this is a cat' // also accept strings
-    });
+    writer.write({ name: 'caption', body: 'this is a cat' }); // strings work too
     writer.close();
-    return new Response(encode.stream.readable, { // stream directly to the response
-      headers: {
-        'content-type': encode.contentType, // an appropriate content-type header with the boundary is provided for you
-      }
-    });
-  }
-}
+    return new Response(stream.readable, { headers: { 'content-type': contentType } });
+  },
+};
 ```
-Combine streams to proxy data efficiently. This example has an incoming multipart request, strips out all parts except the image and (optional) caption, lowercases the caption, appends a default caption if one wasn't provided, then streams it all to an outgoing multipart sub-request. All of this takes place without loading any part bodies fully in memory:
+
+Proxy a request: keep only the image and caption, lowercase the caption, add a default caption if one is missing, and send the result on.
+No part body is ever held in memory as a whole:
 ```javascript
-import { decodeRequest, filterMultipart, changeMultipart, appendMultipart, encodeMultipart } from 'streaming-multi-part';
+import {
+  appendStream, decoder, encoder, filterStream, mapperStream,
+} from 'streaming-multi-part';
 
 export default {
   async fetch(request) {
-    const decode = decodeRequest(request); // convert request body to stream of parts
-    const filter = filterMultipart((part) => ['image', 'caption'].includes(part.name)); // we're only interested in the image and caption
-    const change = changeMultipart((part) => { // lowercase the caption
-      if (part.name === 'caption') {
+    const encode = encoder();
+    const body = decoder(request).stream
+      .pipeThrough(filterStream((part) => ['image', 'caption'].includes(part.name)))
+      .pipeThrough(mapperStream((part) => {
+        if (part.name !== 'caption') {
+          return part;
+        }
         return {
           ...part,
           body: part.body
@@ -136,32 +191,26 @@ export default {
             }))
             .pipeThrough(new TextEncoderStream()),
         };
-      }
-      return part;
-    })
-    const append = appendMultipart((written) => {  // append a default caption if one wasn't provided
-      const parts = [];
-      if (!written.includes('caption')) {
-        parts.push({
-          name: 'caption',
-          body: 'this is the default caption',
-        });
-      }
-      return parts;
+      }))
+      .pipeThrough(appendStream((written) => (
+        written.includes('caption') ? [] : [{ name: 'caption', body: 'this is the default caption' }]
+      )))
+      .pipeThrough(encode.stream);
+    return fetch('https://example.com/images', {
+      method: 'POST',
+      headers: { 'content-type': encode.contentType },
+      body,
     });
-    const encode = encodeMultipart(); // covert parts into a data stream
-    const response = await fetch('https://example.com/images/cat.jpg', {
-      method: 'post',
-      headers: {
-        'content-type': encode.contentType,
-      },
-      body: decode.stream // chain all the streams together and send the data directly to the sub-request
-        .pipeThrough(filter.stream)
-        .pipeThrough(change.stream)
-        .pipeThrough(append.stream)
-        .pipeThrough(encode.stream),
-    });
-    return response;
-  }
-}
+  },
+};
 ```
+
+## Releasing
+
+Publishing a GitHub release publishes the package to npm. The release workflow lints, tests, builds, and checks the package first.
+
+1. Update `version` in `package.json`, for example with `npm version patch`, and push the commit.
+2. Create a GitHub release whose tag is that version with a `v` prefix, such as `v1.0.1`.
+3. Mark the release as a prerelease to publish under the `next` tag instead of `latest`.
+
+The workflow uses npm trusted publishing, so it needs no stored token. To set it up, open the package settings on npmjs.com and add a trusted publisher with this repository, the workflow file `release.yml`, and the environment `npm`.

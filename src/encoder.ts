@@ -1,35 +1,32 @@
-import { WritablePart, toReadablePart } from './lib/parts';
-import randomString from './lib/randomString';
+import MultipartEncoder from './lib/MultipartEncoder.js';
+import { assertEncodableBoundary, formatParameterValue, randomBoundary } from './lib/boundary.js';
+import { WritablePart } from './lib/parts.js';
+
+export type EncodeStream = {
+  readable: ReadableStream<Uint8Array>,
+  writable: WritableStream<WritablePart>,
+};
 
 export type EncodedMultipart = {
   contentType: string,
   boundary: string,
-  stream: TransformStream<WritablePart, Uint8Array>,
+  stream: EncodeStream,
 };
 
-export default function encoder(boundary = randomString()): EncodedMultipart {
-  const delimiter = new TextEncoder().encode(`\r\n--${boundary}`);
-  const stream = new TransformStream<WritablePart, Uint8Array>({
-    async transform(readableOrWritablePart, controller) {
-      const part = toReadablePart(readableOrWritablePart);
-      controller.enqueue(delimiter);
-      part.headers.forEach((value, key) => {
-        controller.enqueue(new TextEncoder().encode(`\r\n${key}: ${value}`));
-      });
-      controller.enqueue(new TextEncoder().encode('\r\n\r\n'));
-      for await (const chunk of part.body) {
-        controller.enqueue(chunk);
-      }
-    },
-    flush(controller) {
-      controller.enqueue(delimiter);
-      controller.enqueue(new TextEncoder().encode('--'));
-    },
-  });
-
+/**
+ * Creates a stream that you write parts to, and read multipart bytes from.
+ *
+ * The boundary defaults to a random one. A custom boundary must follow RFC 2046.
+ */
+export default function encoder(boundary = randomBoundary()): EncodedMultipart {
+  assertEncodableBoundary(boundary);
+  const multipartEncoder = new MultipartEncoder(boundary);
   return {
-    contentType: `multipart/form-data; boundary=${JSON.stringify(boundary)}`,
+    contentType: `multipart/form-data; boundary=${formatParameterValue(boundary)}`,
     boundary,
-    stream,
+    stream: {
+      readable: multipartEncoder.output.readable,
+      writable: multipartEncoder.createWritable(),
+    },
   };
 }

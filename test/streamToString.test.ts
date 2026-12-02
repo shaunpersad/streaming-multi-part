@@ -7,4 +7,8 @@ describe('streamToString', () => {
     const str = await streamToString(stream);
     expect(str).toEqual('foobar');
   });
+
+  it('decodes a character split across chunks', async () => {
+    expect(await streamToString(stringToStream('😀', 1))).toEqual('😀');
+  });
 });

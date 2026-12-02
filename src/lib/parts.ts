@@ -1,4 +1,13 @@
-import stringToStream from '../stringToStream';
+import stringToStream from '../stringToStream.js';
+import { ContentDispositionAttributes, decodeAttributes, encodeAttributes } from './attributes.js';
+import { byteStringToText, textToByteString } from './bytes.js';
+
+export type { ContentDispositionAttributes };
+
+/**
+ * Anything the Headers constructor accepts. Derived from the constructor, since Node's types have no global `HeadersInit`.
+ */
+export type HeadersLike = ConstructorParameters<typeof Headers>[0];
 
 export type ReadablePart = {
   name: string,
@@ -11,77 +20,30 @@ export type WritablePart = {
   name: ReadablePart['name'],
   body: ReadablePart['body'] | string,
   attrs?: ReadablePart['attrs'],
-  headers?: ReadablePart['headers'] | HeadersInit,
+  headers?: ReadablePart['headers'] | HeadersLike,
 };
 
-export type ContentDispositionAttributes = Partial<Record<string, string>>;
-
-export function decodeAttributes(str: string, additional = {}): ContentDispositionAttributes {
-  const params = str.split(';').map((p) => p.trim()).filter((p) => p);
-  const normalizedAttrs: ContentDispositionAttributes = Object.entries(additional).reduce(
-    (obj, [key, value]) => (value !== '' ? { ...obj, [key.toLowerCase()]: value } : obj),
-    {},
-  );
-  for (const param of params) {
-    const [paramName, paramValue] = param.split('=').map((p) => p.trim());
-    const normalizedKey = paramName.toLowerCase();
-    if (paramValue) {
-      if (!normalizedAttrs[normalizedKey]) {
-        try {
-          normalizedAttrs[normalizedKey] = JSON.parse(paramValue).toString();
-        } catch (err) {
-          normalizedAttrs[normalizedKey] = paramValue;
-        }
-      }
-    }
-  }
-  return new Proxy(normalizedAttrs, {
-    get(target, key): any {
-      if (typeof key === 'string') {
-        return normalizedAttrs[key.toLowerCase()];
-      }
-      return undefined;
-    },
-    ownKeys(): ArrayLike<string | symbol> {
-      return Object.keys(normalizedAttrs);
-    },
-    has(target: ContentDispositionAttributes, key: string | symbol): boolean {
-      return typeof key === 'string' && key.toLowerCase() in normalizedAttrs;
-    },
-  });
-}
-
-export function encodeAttributes(attrs: ContentDispositionAttributes, ...additional: string[]): string {
-  return Object.entries(attrs).reduce(
-    (pieces, [key, value]) => [...pieces, value === '' ? '' : `${key}=${JSON.stringify(value)}`],
-    additional,
-  ).filter((p) => !!p.trim()).join('; ');
-}
-
 export function toReadablePart(part: WritablePart): ReadablePart {
-  const headers = part.headers instanceof Headers ? part.headers : new Headers(part.headers);
-  const contentDisposition = headers.get('Content-Disposition') || '';
+  const headers = new Headers(part.headers);
+  const contentDisposition = byteStringToText(headers.get('Content-Disposition') || '');
   const attrs = decodeAttributes(contentDisposition, { ...part.attrs, name: part.name });
-  headers.set('Content-Disposition', encodeAttributes(attrs, 'form-data'));
-  let { body } = part;
-  if (typeof body === 'string') {
-    body = stringToStream(body);
-  }
-  return { ...part, body, attrs, headers };
+  headers.set('Content-Disposition', textToByteString(encodeAttributes(attrs, 'form-data')));
+  const body = typeof part.body === 'string' ? stringToStream(part.body) : part.body;
+  return {
+    name: attrs.name ?? '',
+    body,
+    attrs,
+    headers,
+  };
 }
 
-export function isPart(part: any): part is (ReadablePart | WritablePart) {
-  if (!('name' in part) || typeof part.name !== 'string') {
-    return false;
+/**
+ * Discards a part's body so a decoder can move on to the next part.
+ *
+ * Leaves the body alone if something is already reading it.
+ */
+export async function discardBody(part: ReadablePart) {
+  if (!part.body.locked) {
+    await part.body.cancel();
   }
-  if (!('body' in part) || !(typeof part.body === 'string' || part.body instanceof ReadableStream)) {
-    return false;
-  }
-  if ('attrs' in part && typeof part.attrs !== 'object') {
-    return false;
-  }
-  if ('headers' in part && !(typeof part.headers === 'object' || part.headers instanceof Headers)) {
-    return false;
-  }
-  return true;
 }
