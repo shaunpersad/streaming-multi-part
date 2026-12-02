@@ -75,4 +75,31 @@ describe('decoder', () => {
     }
     expect(parts).toEqual([['a', 'v']]);
   });
+  it('rejects a request with no content-type', () => {
+    expect(() => decoder(new Request('http://localhost', { method: 'POST', body: new Uint8Array([1]) }))).toThrow(/not multipart/);
+  });
+
+  it('rejects a multipart request with no boundary', () => {
+    const input = new Request('http://localhost', { method: 'POST', body: 'x', headers: { 'content-type': 'multipart/form-data' } });
+    expect(() => decoder(input)).toThrow(/No boundary found in content-type/);
+  });
+
+  it('rejects a multipart request with no body', () => {
+    const input = new Request('http://localhost', { headers: { 'content-type': 'multipart/form-data; boundary=B' } });
+    expect(() => decoder(input)).toThrow(/no body/);
+  });
+
+  it('reads a quoted boundary from the content-type', async () => {
+    const input = new Request('http://localhost', {
+      method: 'POST',
+      body: '--a:b\r\nContent-Disposition: form-data; name="n"\r\n\r\nv\r\n--a:b--',
+      headers: { 'content-type': 'multipart/form-data; boundary="a:b"' },
+    });
+    const { boundary, stream } = decoder(input);
+    const parts = [];
+    for await (const part of stream) {
+      parts.push([part.name, await streamToString(part.body)]);
+    }
+    expect([boundary, parts]).toEqual(['a:b', [['n', 'v']]]);
+  });
 });

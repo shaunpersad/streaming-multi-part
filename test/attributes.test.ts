@@ -26,6 +26,47 @@ describe('decodeAttributes', () => {
     expect(decodeAttributes('multipart/form-data; Boundary=abc').BOUNDARY).toEqual('abc');
   });
 
+  it('reads a value with a missing closing quote', () => {
+    expect(decodeAttributes('form-data; name="abc').name).toEqual('abc');
+  });
+
+  it('ignores parameters with an empty name or an empty value', () => {
+    expect({ ...decodeAttributes('form-data; =x; name=""; filename=f.txt') }).toEqual({ filename: 'f.txt' });
+  });
+
+  it('decodes an extended value in a non-UTF-8 charset', () => {
+    expect(decodeAttributes("attachment; filename*=ISO-8859-1''caf%E9.txt").filename).toEqual('café.txt');
+  });
+
+  it.each([
+    ['is not in charset\'\'value form', 'filename*=not-extended'],
+    ['has invalid UTF-8 escapes', "filename*=UTF-8''%E0%A4%A"],
+  ])('falls back to the plain filename when the extended value %s', (_, extended) => {
+    expect(decodeAttributes(`attachment; filename="plain.txt"; ${extended}`).filename).toEqual('plain.txt');
+  });
+
+  it('reads a name that ends with a backslash, as browsers write it', () => {
+    expect({ ...decodeAttributes('form-data; name="a\\"; filename="f.txt"') }).toEqual({ name: 'a\\', filename: 'f.txt' });
+  });
+
+  it('keeps both backslashes of a double backslash, as browsers mean it', () => {
+    expect(decodeAttributes('form-data; filename="x\\\\y.txt"').filename).toEqual('x\\\\y.txt');
+  });
+
+  it('reads an escaped quote at the end of a value', () => {
+    expect(decodeAttributes('form-data; name="x\\""').name).toEqual('x"');
+  });
+
+  it('reads a parameter named like an Object member', () => {
+    const attrs = decodeAttributes('form-data; name="a"; constructor="c"');
+    expect([attrs.constructor, Object.keys(attrs)]).toEqual(['c', ['name', 'constructor']]);
+  });
+
+  it('has no parameters that the header leaves out, even ones named like Object members', () => {
+    const attrs = decodeAttributes('form-data; name="a"');
+    expect([attrs.constructor, 'toString' in attrs]).toEqual([undefined, false]);
+  });
+
   it('lets the additional values take priority', () => {
     expect(decodeAttributes('form-data; name="old"', { name: 'new' }).name).toEqual('new');
   });
@@ -39,6 +80,14 @@ describe('encodeAttributes', () => {
   it('round-trips through decodeAttributes', () => {
     const attrs = { name: 'f "q"\n', filename: 'a;b=c\\d.txt' };
     expect({ ...decodeAttributes(encodeAttributes(attrs, 'form-data')) }).toEqual(attrs);
+  });
+
+  it('keeps other parameters after name and filename, in their original order', () => {
+    expect(encodeAttributes({ zeta: '1', filename: 'f', alpha: '2', name: 'n' }, 'form-data')).toEqual('form-data; name="n"; filename="f"; zeta="1"; alpha="2"');
+  });
+
+  it('leaves out empty and missing values', () => {
+    expect(encodeAttributes({ name: 'n', filename: '', other: undefined }, 'form-data')).toEqual('form-data; name="n"');
   });
 
   it('rejects an attribute name that is not a token', () => {

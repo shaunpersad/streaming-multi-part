@@ -21,6 +21,8 @@ jobs:
       - run: npm run lint
       # Runs the tests on Node and inside workerd.
       - run: npx vitest run
+      # Fails if coverage drops below the thresholds in vitest.config.ts.
+      - run: npm run coverage
       - run: npm run build
       # Checks that the published package resolves and types correctly for consumers.
       - run: npx -y @arethetypeswrong/cli --pack --profile esm-only

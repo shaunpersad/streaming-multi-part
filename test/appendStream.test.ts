@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { appendStream, decoder, streamToString, stringToStream } from '../src';
 import formDataExample from './fixtures/formDataExample';
+import { buildMultipart, collectParts, tick } from './helpers/collect';
 
 describe('appendStream', () => {
   it('appends parts to the end of the multi-part stream', async () => {
@@ -57,5 +58,37 @@ describe('appendStream', () => {
       }
     }
     expect.assertions(13);
+  });
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['an empty array', []],
+  ])('appends nothing when the appender returns %s', async (_, result) => {
+    const stream = decoder(buildMultipart('B', [{ name: 'a', body: '1' }]), { boundary: 'B' }).stream.pipeThrough(appendStream(() => result));
+    expect(await collectParts(stream)).toEqual([{ name: 'a', body: '1' }]);
+  });
+
+  it('appends a single part that is not in an array, from a promise', async () => {
+    const stream = decoder(buildMultipart('B', [{ name: 'a', body: '1' }]), { boundary: 'B' }).stream
+      .pipeThrough(appendStream(() => Promise.resolve({ name: 'b', body: '2' })));
+    expect(await collectParts(stream)).toEqual([{ name: 'a', body: '1' }, { name: 'b', body: '2' }]);
+  });
+
+  it('appends to an empty stream', async () => {
+    const stream = decoder('--B--', { boundary: 'B' }).stream.pipeThrough(appendStream((written) => ({ name: 'count', body: String(written.length) })));
+    expect(await collectParts(stream)).toEqual([{ name: 'count', body: '0' }]);
+  });
+  it('cancels the body of an appended part that its reader never takes', async () => {
+    let appendedCancelled = false;
+    const appended = new ReadableStream<Uint8Array>({
+      cancel() {
+        appendedCancelled = true;
+      },
+    });
+    const reader = decoder('--B--', { boundary: 'B' }).stream.pipeThrough(appendStream(() => ({ name: 'x', body: appended }))).getReader();
+    await tick(20);
+    await reader.cancel();
+    await tick(20);
+    expect(appendedCancelled).toBe(true);
   });
 });

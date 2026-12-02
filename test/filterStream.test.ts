@@ -3,7 +3,9 @@ import {
   decodeStream, decoder, filterStream, streamToString, stringToStream,
 } from '../src';
 import formDataExample from './fixtures/formDataExample';
-import { buildMultipart, collectParts } from './helpers/collect';
+import {
+  buildMultipart, collectParts, tick, trackedSource,
+} from './helpers/collect';
 
 describe('filterStream', () => {
   it('removes parts from the stream', async () => {
@@ -51,5 +53,35 @@ describe('filterStream', () => {
     };
     const body = await findImageBody();
     expect(await streamToString(body as ReadableStream<Uint8Array>)).toEqual('i'.repeat(30_000));
+  });
+  it('cancels the source when its reader reads one body and then stops', async () => {
+    const raw = buildMultipart('B', [{ name: 'a', body: 'x'.repeat(100) }, { name: 'b', body: 'y'.repeat(100) }, { name: 'c', body: 'z'.repeat(5000) }]);
+    const { stream, stats } = trackedSource(raw, 16);
+    const reader = decoder(stream, { boundary: 'B' }).stream.pipeThrough(filterStream(() => true)).getReader();
+    const first = (await reader.read()).value!;
+    expect(await streamToString(first.body)).toEqual('x'.repeat(100));
+    await tick(20);
+    await reader.cancel();
+    await tick(100);
+    expect(stats.cancelled).toBe(true);
+  });
+
+  it('hands a part on only when its reader asks for it', async () => {
+    const raw = buildMultipart('B', [{ name: 'a', body: '1' }, { name: 'b', body: '2' }]);
+    const reader = decoder(raw, { boundary: 'B' }).stream.pipeThrough(filterStream(() => true)).getReader();
+    const first = (await reader.read()).value!;
+    await streamToString(first.body);
+    await tick();
+    const second = (await reader.read()).value!;
+    expect([second.name, await streamToString(second.body)]).toEqual(['b', '2']);
+  });
+  it('errors its readable at once when its writable is aborted while a part waits for a reader', async () => {
+    const { readable, writable } = filterStream(() => true);
+    const writer = writable.getWriter();
+    const body = stringToStream('v');
+    writer.write({ name: 'a', body, attrs: {}, headers: new Headers() }).catch(() => {});
+    await tick();
+    writer.abort(new Error('gone')).catch(() => {});
+    await expect(readable.getReader().read()).rejects.toThrow('gone');
   });
 });

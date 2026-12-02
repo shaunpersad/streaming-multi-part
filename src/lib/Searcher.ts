@@ -30,32 +30,26 @@ export default class Searcher {
 
   /**
    * Returns the chunk split into unmatched data and matches, in order.
+   *
+   * Unmatched data comes out as views of the chunk, at most one per match, so input that keeps starting and failing a match
+   * is not split into many small chunks. Bytes held from the previous chunk come out as a copy of the pattern's start.
    */
   push(chunk: Uint8Array): SearchResult[] {
     const results: SearchResult[] = [];
-    let runStart: number | null = null;
-
+    // Positions count the held bytes first, then the chunk.
+    const held = this.matched;
+    let released = 0;
     for (let index = 0; index < chunk.length; index++) {
-      const byte = chunk[index];
-      this.fallBack(byte, results);
-      if (this.pattern[this.matched] !== byte) {
-        runStart ??= index;
-        continue;
-      }
-      if (runStart !== null) {
-        results.push({ data: chunk.subarray(runStart, index), found: false });
-        runStart = null;
-      }
-      this.matched++;
+      this.advance(chunk[index]);
       if (this.matched === this.pattern.length) {
+        const matchEnd = held + index + 1;
+        this.release(chunk, held, released, matchEnd - this.pattern.length, results);
         results.push({ data: this.pattern.slice(), found: true });
+        released = matchEnd;
         this.matched = 0;
       }
     }
-
-    if (runStart !== null) {
-      results.push({ data: runStart === 0 ? chunk : chunk.subarray(runStart), found: false });
-    }
+    this.release(chunk, held, released, held + chunk.length - this.matched, results);
     return results;
   }
 
@@ -69,13 +63,30 @@ export default class Searcher {
   }
 
   /**
-   * Shrinks the current partial match until the byte can extend it, releasing the bytes that fall out.
+   * Extends the current partial match with one byte, falling back through shorter matches until the byte fits.
    */
-  protected fallBack(byte: number, results: SearchResult[]) {
+  protected advance(byte: number) {
     while (this.matched > 0 && this.pattern[this.matched] !== byte) {
-      const fallback = this.failure[this.matched - 1];
-      results.push({ data: this.pattern.slice(0, this.matched - fallback), found: false });
-      this.matched = fallback;
+      this.matched = this.failure[this.matched - 1];
+    }
+    if (this.pattern[this.matched] === byte) {
+      this.matched++;
+    }
+  }
+
+  /**
+   * Adds the bytes from position `start` up to `end` as unmatched data.
+   *
+   * Positions below `held` are the bytes held from the previous chunk, which always equal the start of the pattern.
+   */
+  protected release(chunk: Uint8Array, held: number, start: number, end: number, results: SearchResult[]) {
+    if (start < held && end > start) {
+      results.push({ data: this.pattern.slice(start, Math.min(end, held)), found: false });
+    }
+    const from = Math.max(start, held) - held;
+    const to = end - held;
+    if (to > from) {
+      results.push({ data: from === 0 && to === chunk.length ? chunk : chunk.subarray(from, to), found: false });
     }
   }
 

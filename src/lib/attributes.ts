@@ -5,6 +5,17 @@ const FORM_DATA_ESCAPED = ['name', 'filename'];
 const PARAMETER_ORDER: Record<string, number> = { name: 0, filename: 1 };
 
 /**
+ * Checks whether the backslash at `index` escapes a quote inside a quoted string.
+ *
+ * The HTML form encoding never escapes with backslashes, so browsers write a name that ends with a backslash as `name="a\"`.
+ * Other senders write a quote inside a value as `\"`.
+ * A backslash-quote pair that is followed by `;` or the end of the header closes the value, which reads both forms correctly.
+ */
+function isEscapedQuote(str: string, index: number): boolean {
+  return str[index] === '\\' && str[index + 1] === '"' && !/^[ \t]*(;|$)/.test(str.slice(index + 2));
+}
+
+/**
  * Splits a header value on semicolons that sit outside quoted strings.
  */
 function splitParameters(str: string): string[] {
@@ -13,8 +24,7 @@ function splitParameters(str: string): string[] {
   let quoted = false;
   for (let index = 0; index < str.length; index++) {
     const char = str[index];
-    const isQuotedPair = quoted && char === '\\' && (str[index + 1] === '"' || str[index + 1] === '\\');
-    if (isQuotedPair) {
+    if (quoted && isEscapedQuote(str, index)) {
       current += char + str[++index];
       continue;
     }
@@ -32,13 +42,21 @@ function splitParameters(str: string): string[] {
   return segments;
 }
 
+/**
+ * Reads a parameter value. A quoted value loses its quotes, and each escaped quote becomes a quote.
+ * Other backslashes stay as written, as the HTML form encoding expects.
+ */
 function unquote(raw: string): string {
   const value = raw.trim();
   if (!value.startsWith('"')) {
     return value;
   }
-  const inner = value.endsWith('"') && value.length > 1 ? value.slice(1, -1) : value.slice(1);
-  return inner.replace(/\\(["\\])/g, '$1');
+  const end = value.endsWith('"') && value.length > 1 ? value.length - 1 : value.length;
+  let result = '';
+  for (let index = 1; index < end; index++) {
+    result += isEscapedQuote(value, index) ? value[++index] : value[index];
+  }
+  return result;
 }
 
 /**
@@ -69,14 +87,18 @@ function unescapeFormData(value: string): string {
 
 function escapeFormData(value: string): string {
   return value
-    .replace(/\\/g, '\\\\')
     .replace(/\n/g, '%0A')
     .replace(/\r/g, '%0D')
     .replace(/"/g, '%22');
 }
 
+/**
+ * Wraps the attributes so that keys are case-insensitive.
+ *
+ * The target has no prototype, so a parameter named like an Object member, such as `constructor`, reads as a parameter.
+ */
 function caseInsensitive(attrs: ContentDispositionAttributes): ContentDispositionAttributes {
-  return new Proxy(attrs, {
+  return new Proxy(Object.assign(Object.create(null) as ContentDispositionAttributes, attrs), {
     get(target, key): string | undefined {
       return typeof key === 'string' ? target[key.toLowerCase()] : undefined;
     },
@@ -96,8 +118,8 @@ function caseInsensitive(attrs: ContentDispositionAttributes): ContentDispositio
  * An extended parameter such as `filename*` takes priority over its plain form.
  */
 export function decodeAttributes(str: string, additional: ContentDispositionAttributes = {}): ContentDispositionAttributes {
-  const parsed: ContentDispositionAttributes = {};
-  const extended: ContentDispositionAttributes = {};
+  const parsed = Object.create(null) as ContentDispositionAttributes;
+  const extended = Object.create(null) as ContentDispositionAttributes;
   for (const segment of splitParameters(str)) {
     const equals = segment.indexOf('=');
     if (equals === -1) {

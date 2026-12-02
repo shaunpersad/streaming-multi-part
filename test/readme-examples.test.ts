@@ -1,7 +1,7 @@
 // Runs the README examples on each runtime. Each handler is a copy of a README example, so update both together.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  appendStream, decoder, encoder, filterStream, mapperStream, streamToString,
+  WritablePart, appendStream, decoder, encoder, filterStream, mapperStream, streamToString,
 } from '../src';
 
 // The DOM types lack `duplex`, and they do not accept TextDecoderStream in pipeThrough(). The README examples are JavaScript, so only this file needs the casts.
@@ -78,16 +78,19 @@ describe('README examples', () => {
       async fetch() {
         const { contentType, stream } = encoder();
         const image = await fetch('https://example.com/images/cat.jpg');
-        const writer = stream.writable.getWriter();
-        void writer.write({
-          name: 'image',
-          body: image.body!,
-          attrs: { filename: 'cat.jpg' },
-          headers: { 'content-type': 'image/jpeg' },
+        const parts = new ReadableStream<WritablePart>({
+          start(controller) {
+            controller.enqueue({
+              name: 'image',
+              body: image.body!,
+              attrs: { filename: 'cat.jpg' },
+              headers: { 'content-type': 'image/jpeg' },
+            });
+            controller.enqueue({ name: 'caption', body: 'this is a cat' });
+            controller.close();
+          },
         });
-        void writer.write({ name: 'caption', body: 'this is a cat' });
-        void writer.close();
-        return new Response(stream.readable, { headers: { 'content-type': contentType } });
+        return new Response(parts.pipeThrough(stream), { headers: { 'content-type': contentType } });
       },
     };
     const response = await handler.fetch();

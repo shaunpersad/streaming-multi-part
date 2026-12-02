@@ -35,27 +35,48 @@ export default class MultipartEncoder {
     });
   }
 
+  /**
+   * Keeps the writable's controller, and fails at once when the writable is aborted.
+   *
+   * A WritableStream calls the sink's abort() only after the write in flight settles,
+   * and a write can wait on a part body for as long as that body stalls.
+   */
   protected attach(controller: WritableStreamDefaultController) {
     this.writableController = controller;
+    controller.signal?.addEventListener('abort', () => this.fail(controller.signal.reason));
   }
 
   protected async write(input: WritablePart) {
-    const part = toReadablePart(input);
-    const lines = [`${this.isFirstPart ? '' : '\r\n'}--${this.boundary}`];
-    part.headers.forEach((value, key) => lines.push(`${key}: ${value}`));
-    this.isFirstPart = false;
-    // Header values are byte strings, so each character is written as one byte.
-    await this.send(byteStringToBytes(`${lines.join('\r\n')}\r\n\r\n`));
-
+    const part = MultipartEncoder.toPart(input);
+    // Take the body reader before anything waits, so a cancel at any point reaches the body.
     const reader = part.body.getReader();
     this.bodyReader = reader;
     try {
+      const lines = [`${this.isFirstPart ? '' : '\r\n'}--${this.boundary}`];
+      part.headers.forEach((value, key) => lines.push(`${key}: ${value}`));
+      this.isFirstPart = false;
+      // Header values are byte strings, so each character is written as one byte.
+      await this.send(byteStringToBytes(`${lines.join('\r\n')}\r\n\r\n`));
       await this.sendBody(reader);
     } catch (err) {
       await reader.cancel(err).catch(noop);
       throw err;
     } finally {
       this.bodyReader = null;
+    }
+  }
+
+  /**
+   * Converts a written part. If the part is invalid, its body is cancelled, since nothing else will read it.
+   */
+  protected static toPart(input: WritablePart) {
+    try {
+      return toReadablePart(input);
+    } catch (err) {
+      if (input.body instanceof ReadableStream && !input.body.locked) {
+        input.body.cancel(err).catch(noop);
+      }
+      throw err;
     }
   }
 

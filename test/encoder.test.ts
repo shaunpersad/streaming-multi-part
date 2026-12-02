@@ -203,5 +203,106 @@ describe('encoder', () => {
       });
       await expect(encodeParts([{ name: 'a', body }])).rejects.toThrow('body failed');
     });
+
+    it('errors its output when the writable is aborted', async () => {
+      const { stream } = encoder('X');
+      const output = streamToString(stream.readable);
+      await stream.writable.getWriter().abort(new Error('stopped'));
+      await expect(output).rejects.toThrow('stopped');
+    });
+
+    it('cancels the part body it is reading when its reader cancels', async () => {
+      let bodyCancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(1000));
+        },
+        cancel() {
+          bodyCancelled = true;
+        },
+      }, { highWaterMark: 0 });
+      const { stream } = encoder('X');
+      stream.writable.getWriter().write({ name: 'a', body }).catch(() => {});
+      const reader = stream.readable.getReader();
+      await reader.read();
+      await reader.read();
+      await reader.cancel();
+      await tick();
+      expect(bodyCancelled).toBe(true);
+    });
+
+    it('rejects a write with the reason its reader cancelled', async () => {
+      const { stream } = encoder('X');
+      const writer = stream.writable.getWriter();
+      await stream.readable.cancel(new Error('gone'));
+      await expect(writer.write({ name: 'a', body: 'v' })).rejects.toThrow('gone');
+    });
+
+    it('cancels the body of a part whose header its reader never took', async () => {
+      let bodyCancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          bodyCancelled = true;
+        },
+      });
+      const { stream } = encoder('X');
+      stream.writable.getWriter().write({ name: 'a', body }).catch(() => {});
+      await tick(10);
+      await stream.readable.cancel();
+      await tick();
+      expect(bodyCancelled).toBe(true);
+    });
+
+    it('cancels the body of a part that is not valid', async () => {
+      let bodyCancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          bodyCancelled = true;
+        },
+      });
+      const { stream } = encoder('X');
+      const output = streamToString(stream.readable);
+      await expect(stream.writable.getWriter().write({ name: 'a', body, attrs: { 'bad key': 'v' } })).rejects.toThrow(/Invalid attribute name/);
+      await expect(output).rejects.toThrow(/Invalid attribute name/);
+      expect(bodyCancelled).toBe(true);
+    });
+
+    it('rejects a part that is not valid when its body is a string', async () => {
+      await expect(encodeParts([{ name: 'a', body: 'v', attrs: { 'bad key': 'v' } }])).rejects.toThrow(/Invalid attribute name/);
+    });
+
+    it('errors its output at once when aborted while a part body stalls', async () => {
+      const stalled = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+        },
+      });
+      const { stream } = encoder('X');
+      const writer = stream.writable.getWriter();
+      writer.write({ name: 'a', body: stalled }).catch(() => {});
+      const reader = stream.readable.getReader();
+      await reader.read();
+      await reader.read();
+      const pending = reader.read();
+      writer.abort(new Error('gone')).catch(() => {});
+      await expect(pending).rejects.toThrow('gone');
+    });
+
+    it.each([1, 2, 3, 4, 5, 6, 7, 8])('cancels the decoder source when its reader cancels after %i reads', async (reads) => {
+      const raw = buildMultipart('B', [{ name: 'a', body: 'x'.repeat(100) }, { name: 'b', body: 'y'.repeat(100) }, { name: 'c', body: 'z'.repeat(5000) }]);
+      const { stream, stats } = trackedSource(raw, 16);
+      const reader = decoder(stream, { boundary: 'B' }).stream.pipeThrough(encoder('C').stream).getReader();
+      for (let count = 0; count < reads; count++) {
+        await reader.read();
+      }
+      await tick(20);
+      await reader.cancel();
+      await tick();
+      expect(stats.cancelled).toBe(true);
+    });
+
+    it('writes backslashes in names and filenames as they are, as browsers do', async () => {
+      expect(await encodeParts([{ name: 'a\\', body: 'v', attrs: { filename: 'x\\y.txt' } }])).toContain('content-disposition: form-data; name="a\\"; filename="x\\y.txt"');
+    });
   });
 });

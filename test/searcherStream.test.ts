@@ -44,4 +44,35 @@ describe('searcherStream', () => {
   it('rejects an empty search value', () => {
     expect(() => searcherStream('')).toThrow(TypeError);
   });
+  describe('matches a reference search on generated input', () => {
+    // A fixed seed keeps the inputs the same on every run.
+    let seed = 7;
+    const random = (limit: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % limit;
+    };
+    const cases = Array.from({ length: 300 }, () => {
+      const alphabet = ['a', 'b', '\r', '\n', '-'];
+      const pattern = Array.from({ length: 1 + random(4) }, () => alphabet[random(alphabet.length)]).join('');
+      const input = Array.from({ length: random(40) }, () => alphabet[random(alphabet.length)]).join('');
+      return { pattern, input, chunkSize: 1 + random(6) };
+    });
+
+    it.each(cases)('finds $pattern in $input at chunk size $chunkSize', async ({ pattern, input, chunkSize }) => {
+      const pieces: string[] = [];
+      for await (const { data, found } of stringToStream(input, chunkSize).pipeThrough(searcherStream(pattern))) {
+        pieces.push(found ? '[MATCH]' : new TextDecoder().decode(data));
+      }
+      expect(pieces.join('')).toEqual(input.split(pattern).join('[MATCH]'));
+    });
+  });
+
+  it('returns unmatched data as one chunk when many partial matches fail', async () => {
+    const input = '\r'.repeat(10_000);
+    const chunks = [];
+    for await (const chunk of stringToStream(input).pipeThrough(searcherStream('\r\n--B'))) {
+      chunks.push(chunk);
+    }
+    expect(chunks.map(({ data, found }) => [data.length, found])).toEqual([[9_999, false], [1, false]]);
+  });
 });

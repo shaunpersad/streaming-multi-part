@@ -59,6 +59,12 @@ Oh no, premature EOF!
     expect(part.attrs.filename).toEqual('café 😀.txt');
   });
 
+  it('decodes a UTF-8 filename whose characters all fit in one byte each', async () => {
+    const body = '--B\r\nContent-Disposition: form-data; name="f"; filename="café.txt"\r\n\r\nv\r\n--B--';
+    const part = await firstPart(stringToStream(body).pipeThrough(decodeStream('B')));
+    expect(part.attrs.filename).toEqual('café.txt');
+  });
+
   it('treats a delimiter followed by other text as body data', async () => {
     const bodyText = 'before\r\n--B not a boundary\r\n--Bx\r\n-';
     const stream = stringToStream(buildMultipart('B', [{ name: 'a', body: bodyText }]), 3).pipeThrough(decodeStream('B'));
@@ -197,5 +203,150 @@ Oh no, premature EOF!
         expect(await collectParts(stream)).toEqual([{ name: 'test', body }]);
       });
     });
+  });
+});
+
+describe('decodeStream malformed input and limits', () => {
+  const decodeAll = (raw: string, options?: Parameters<typeof decodeStream>[1]) => collectParts(stringToStream(raw, 5).pipeThrough(decodeStream('B', options)));
+
+  it('rejects input with no delimiter', async () => {
+    await expect(decodeAll('just some text')).rejects.toThrow('No multipart data found.');
+  });
+
+  it('rejects input larger than maxTotalSize', async () => {
+    await expect(decodeAll(buildMultipart('B', [{ name: 'a', body: 'x'.repeat(200) }]), { maxTotalSize: 100 })).rejects.toThrow(/Total size/);
+  });
+
+  it('accepts input exactly at maxTotalSize', async () => {
+    const raw = buildMultipart('B', [{ name: 'a', body: 'v' }]);
+    expect(await decodeAll(raw, { maxTotalSize: raw.length })).toEqual([{ name: 'a', body: 'v' }]);
+  });
+
+  it('rejects more parts than maxNumParts', async () => {
+    const raw = buildMultipart('B', [{ name: 'a', body: '1' }, { name: 'b', body: '2' }, { name: 'c', body: '3' }]);
+    await expect(decodeAll(raw, { maxNumParts: 2 })).rejects.toThrow(/Number of parts/);
+  });
+
+  it('accepts exactly maxNumParts parts', async () => {
+    const raw = buildMultipart('B', [{ name: 'a', body: '1' }, { name: 'b', body: '2' }]);
+    expect(await decodeAll(raw, { maxNumParts: 2 })).toEqual([{ name: 'a', body: '1' }, { name: 'b', body: '2' }]);
+  });
+
+  it('rejects a delimiter line padded past maxPartHeaderSize', async () => {
+    await expect(decodeAll(`--B${' '.repeat(50)}\r\n\r\nv\r\n--B--`, { maxPartHeaderSize: 20 })).rejects.toThrow(/delimiter line is too long/);
+  });
+
+  it('accepts transport padding after a delimiter', async () => {
+    expect(await decodeAll('--B \t \r\nContent-Disposition: form-data; name="a"\r\n\r\nv\r\n--B--')).toEqual([{ name: 'a', body: 'v' }]);
+  });
+
+  it('rejects a delimiter line that is directly followed by another delimiter', async () => {
+    await expect(decodeAll('--B\r\n--B--')).rejects.toThrow(/followed by another delimiter/);
+  });
+
+  it('rejects a delimiter in the middle of a header line', async () => {
+    await expect(decodeAll('--B\r\nX-A: 1\r\n--B--')).rejects.toThrow(/delimiter appeared inside a part header/);
+  });
+
+  it('rejects a header line with no colon', async () => {
+    await expect(decodeAll('--B\r\nnot a header\r\n\r\nv\r\n--B--')).rejects.toThrow(/Malformed part header/);
+  });
+
+  it('rejects a header line with an empty name', async () => {
+    await expect(decodeAll('--B\r\n: value\r\n\r\nv\r\n--B--')).rejects.toThrow(/Malformed part header/);
+  });
+
+  it('ignores delimiter-like text in the preamble', async () => {
+    expect(await decodeAll('preamble\r\n--Bx\r\n--B\r\nContent-Disposition: form-data; name="a"\r\n\r\nv\r\n--B--')).toEqual([{ name: 'a', body: 'v' }]);
+  });
+
+  it('ignores the epilogue', async () => {
+    expect(await decodeAll('--B\r\nContent-Disposition: form-data; name="a"\r\n\r\nv\r\n--B--\r\nepilogue\r\n--B\r\nmore')).toEqual([{ name: 'a', body: 'v' }]);
+  });
+
+  it.each([
+    ['a dash and another byte', 'x\r\n--B-y'],
+    ['a carriage return and another byte', 'x\r\n--B\ry'],
+  ])('keeps a delimiter followed by %s as body data', async (_, body) => {
+    expect(await decodeAll(buildMultipart('B', [{ name: 'a', body }]))).toEqual([{ name: 'a', body }]);
+  });
+
+  it.each([
+    ['two boundary-like lines in a row', 'a\r\n--B-\r\n--Bx'],
+    ['a boundary-like last line', 'a\r\n--B-'],
+  ])('keeps %s as body data', async (_, body) => {
+    expect(await decodeAll(buildMultipart('B', [{ name: 'a', body }]))).toEqual([{ name: 'a', body }]);
+  });
+
+  it('gives a part with no Content-Disposition an empty name', async () => {
+    expect(await decodeAll('--B\r\nContent-Type: text/plain\r\n\r\nv\r\n--B--')).toEqual([{ name: '', body: 'v' }]);
+  });
+});
+
+describe('decodeStream input chunks', () => {
+  const raw = buildMultipart('B', [{ name: 'a', body: 'hello' }]);
+  const writeAll = async (chunk: unknown) => {
+    const { readable, writable } = decodeStream('B');
+    const parts = collectParts(readable);
+    const writer = writable.getWriter();
+    // The parts stream reports any failure, so the writer's own promises are not awaited.
+    writer.write(chunk as ArrayBufferView).catch(() => {});
+    writer.close().catch(() => {});
+    return parts;
+  };
+
+  it.each([
+    ['a DataView', () => new DataView(new TextEncoder().encode(raw).buffer)],
+    ['an ArrayBuffer', () => new TextEncoder().encode(raw).buffer],
+    ['a view into a larger buffer', () => {
+      const padded = new TextEncoder().encode(`xx${raw}yy`);
+      return padded.subarray(2, padded.length - 2);
+    }],
+  ])('accepts %s', async (_, makeChunk) => {
+    expect(await writeAll(makeChunk())).toEqual([{ name: 'a', body: 'hello' }]);
+  });
+
+  it('rejects a chunk that is not binary data', async () => {
+    await expect(writeAll('text')).rejects.toThrow(TypeError);
+  });
+});
+
+describe('decodeStream parts stream cancelled between parts', () => {
+  it('cancels the source when the next part waits for a reader that cancelled', async () => {
+    const { stream, stats } = trackedSource(buildMultipart('B', [{ name: 'a', body: 'one' }, { name: 'b', body: 'two' }]), 4);
+    const reader = stream.pipeThrough(decodeStream('B')).getReader();
+    const a = (await reader.read()).value as ReadablePart;
+    expect(await streamToString(a.body)).toEqual('one');
+    await tick();
+    await reader.cancel();
+    await tick();
+    expect(stats.cancelled).toBe(true);
+  });
+});
+
+describe('decodeStream body chunks', () => {
+  it('delivers a body of carriage returns in large chunks', async () => {
+    const size = 256 * 1024;
+    const raw = `--B\r\nContent-Disposition: form-data; name="a"\r\n\r\n${'\r'.repeat(size)}\r\n--B--`;
+    const part = await firstPart(stringToStream(raw, 64 * 1024).pipeThrough(decodeStream('B')));
+    const sizes = [];
+    for await (const chunk of part.body) {
+      sizes.push(chunk.length);
+    }
+    expect(sizes.reduce((sum, length) => sum + length, 0)).toEqual(size);
+    expect(sizes.length).toBeLessThan(20);
+  });
+});
+
+describe('decodeStream abort', () => {
+  it('errors the parts stream at once when aborted while a body is unread', async () => {
+    const { readable, writable } = decodeStream('B');
+    const writer = writable.getWriter();
+    writer.write(new TextEncoder().encode(`${head}${'x'.repeat(50)}`)).catch(() => {});
+    const reader = readable.getReader();
+    expect(((await reader.read()).value as ReadablePart).name).toEqual('f');
+    await tick(10);
+    writer.abort(new Error('gone')).catch(() => {});
+    await expect(reader.read()).rejects.toThrow('gone');
   });
 });

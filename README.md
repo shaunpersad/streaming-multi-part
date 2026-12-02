@@ -27,11 +27,13 @@ For each part, do one of these before you ask for the next part:
 
 If you collect parts first and read their bodies later, the stream waits forever for you to read the first body.
 `filterStream` cancels the bodies of the parts it removes, and `mapperStream` cancels a body that your mapper replaced without reading.
+These helpers hand a part on only when their reader asks for it. If their reader cancels, they cancel the body of any part they still hold.
 
 ### Errors and cancellation
 - Any failure (malformed input, a size limit, an error from the source) errors the parts stream and the body being read. No reader is left waiting.
 - If the input ends before the closing delimiter, the body being read errors. A truncated upload never looks complete.
 - If you stop reading the parts stream (for example, you `break` out of a `for await` loop), the decoder still finishes the body you hold, then cancels the source.
+  The rule above still applies to that body: read it or cancel it. The decoder can't tell a body you dropped from a body you will read later.
 
 ## API
 
@@ -58,15 +60,17 @@ Both take these limits. Each one causes an error when exceeded.
   - The boundary defaults to 48 random hexadecimal characters. A custom boundary must follow RFC 2046.
 
 ### Working with parts
-- `filterStream(filter: (part) => boolean | Promise<boolean>): TransformStream<ReadablePart, ReadablePart>`
+- `filterStream(filter: (part) => boolean | Promise<boolean>): PartStream`
   - Keeps the parts for which `filter` returns `true`, and cancels the bodies of the rest.
-- `mapperStream(mapper: (part) => WritablePart | Promise<WritablePart>): TransformStream<ReadablePart, ReadablePart>`
+- `mapperStream(mapper: (part) => WritablePart | Promise<WritablePart>): PartStream`
   - Replaces each part with the one `mapper` returns.
-- `appendStream(appender: (written: string[]) => WritablePart | WritablePart[] | null | undefined | Promise<...>): TransformStream<ReadablePart, ReadablePart>`
+- `appendStream(appender: (written: string[]) => WritablePart | WritablePart[] | null | undefined | Promise<...>): PartStream`
   - Adds parts at the end. `appender` receives the names of the parts that came before.
 
 ### Parts
 ```typescript
+type PartStream = { readable: ReadableStream<ReadablePart>, writable: WritableStream<ReadablePart> }; // use with pipeThrough()
+
 type ReadablePart = {
   name: string,
   body: ReadableStream<Uint8Array>,
@@ -94,11 +98,13 @@ Use `attrs` to read names and filenames.
 > Copy only the headers you need, or rebuild `Content-Disposition` from `attrs`.
 
 Names and filenames follow the HTML form encoding: the encoder writes `"` as `%22`, a carriage return as `%0D`, and a line feed as `%0A`, and the decoder reverses this.
-The decoder also accepts backslash escapes and RFC 8187 extended parameters such as `filename*=UTF-8''...`.
+The encoder writes backslashes as they are, as browsers do.
+The decoder also reads `\"` as an escaped quote, unless it ends the value, which is how a browser writes a name that ends with a backslash.
+It also reads RFC 8187 extended parameters such as `filename*=UTF-8''...`.
 
 ### Helpers
 - `streamToString(stream: ReadableStream<ArrayBufferView>): Promise<string>`
-  - Reads a stream of UTF-8 bytes into a string.
+  - Reads a stream of UTF-8 bytes into a string. A leading byte order mark is kept.
 - `stringToStream(str: string, chunkSize?: number): ReadableStream<Uint8Array>`
   - Converts a string to a stream of UTF-8 bytes, `chunkSize` bytes at a time.
 - `searcherStream(searchValue: string | ArrayBufferView): TransformStream<ArrayBufferView, { data: Uint8Array, found: boolean }>`
@@ -151,16 +157,20 @@ export default {
   async fetch() {
     const { contentType, stream } = encoder();
     const image = await fetch('https://example.com/images/cat.jpg');
-    const writer = stream.writable.getWriter();
-    writer.write({
-      name: 'image',
-      body: image.body, // stream the body straight from the sub-request
-      attrs: { filename: 'cat.jpg' },
-      headers: { 'content-type': 'image/jpeg' },
+    const parts = new ReadableStream({
+      start(controller) {
+        controller.enqueue({
+          name: 'image',
+          body: image.body, // stream the body straight from the sub-request
+          attrs: { filename: 'cat.jpg' },
+          headers: { 'content-type': 'image/jpeg' },
+        });
+        controller.enqueue({ name: 'caption', body: 'this is a cat' }); // strings work too
+        controller.close();
+      },
     });
-    writer.write({ name: 'caption', body: 'this is a cat' }); // strings work too
-    writer.close();
-    return new Response(stream.readable, { headers: { 'content-type': contentType } });
+    // pipeThrough() handles a failure on either side, such as the client disconnecting.
+    return new Response(parts.pipeThrough(stream), { headers: { 'content-type': contentType } });
   },
 };
 ```

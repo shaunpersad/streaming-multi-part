@@ -11,4 +11,8 @@ describe('streamToString', () => {
   it('decodes a character split across chunks', async () => {
     expect(await streamToString(stringToStream('😀', 1))).toEqual('😀');
   });
+
+  it('keeps a leading byte order mark', async () => {
+    expect(await streamToString(stringToStream('\uFEFFabc'))).toEqual('\uFEFFabc');
+  });
 });

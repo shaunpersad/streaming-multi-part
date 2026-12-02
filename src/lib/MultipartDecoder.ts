@@ -134,8 +134,15 @@ export default class MultipartDecoder {
     });
   }
 
+  /**
+   * Keeps the writable's controller, and fails at once when the writable is aborted.
+   *
+   * A WritableStream calls the sink's abort() only after the write in flight settles,
+   * and a write can wait on a body reader for as long as that reader is idle.
+   */
   protected attach(controller: WritableStreamDefaultController) {
     this.writableController = controller;
+    controller.signal?.addEventListener('abort', () => this.fail(controller.signal.reason));
   }
 
   protected async write(chunk: ArrayBufferView) {
@@ -213,9 +220,24 @@ export default class MultipartDecoder {
         await this.endHeadersAtDelimiter();
         return;
       case State.AfterDelimiter:
-        throw new Error('Malformed multipart data: a delimiter line was followed by another delimiter.');
+        await this.handleDelimiterAfterDelimiter();
+        return;
       default:
     }
+  }
+
+  /**
+   * Handles a delimiter that directly follows a possible delimiter line.
+   *
+   * The new delimiter starts with a carriage return. If that byte proves the open line is no delimiter,
+   * the line's bytes are data and the new delimiter counts as usual. A line that a carriage return could still complete is malformed.
+   */
+  protected async handleDelimiterAfterDelimiter() {
+    if (classify(this.tail, CR) !== Verdict.NotADelimiter) {
+      throw new Error('Malformed multipart data: a delimiter line was followed by another delimiter.');
+    }
+    await this.resumeAfterFalseDelimiter();
+    await this.handleDelimiter();
   }
 
   protected async handleData(data: Uint8Array) {
@@ -349,9 +371,6 @@ export default class MultipartDecoder {
   }
 
   protected async writeBody(bytes: Uint8Array) {
-    if (bytes.length === 0) {
-      return;
-    }
     this.bodySize += bytes.length;
     if (this.bodySize > this.maxPartBodySize) {
       throw new Error(`Part body size is greater than the specified max size of ${this.maxPartBodySize} bytes.`);
